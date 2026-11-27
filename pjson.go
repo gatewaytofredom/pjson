@@ -6,7 +6,6 @@ package pjson
 import (
 	"errors"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -65,6 +64,17 @@ var (
 
 const defaultMaxDepth = 64
 
+var smallRootArrayPaths = [64]string{
+	"[0]", "[1]", "[2]", "[3]", "[4]", "[5]", "[6]", "[7]",
+	"[8]", "[9]", "[10]", "[11]", "[12]", "[13]", "[14]", "[15]",
+	"[16]", "[17]", "[18]", "[19]", "[20]", "[21]", "[22]", "[23]",
+	"[24]", "[25]", "[26]", "[27]", "[28]", "[29]", "[30]", "[31]",
+	"[32]", "[33]", "[34]", "[35]", "[36]", "[37]", "[38]", "[39]",
+	"[40]", "[41]", "[42]", "[43]", "[44]", "[45]", "[46]", "[47]",
+	"[48]", "[49]", "[50]", "[51]", "[52]", "[53]", "[54]", "[55]",
+	"[56]", "[57]", "[58]", "[59]", "[60]", "[61]", "[62]", "[63]",
+}
+
 // Option configures a Parser.
 type Option func(*Parser)
 
@@ -94,7 +104,8 @@ const (
 
 type frame struct {
 	kind       containerKind
-	key        string
+	parentPath string
+	path       string
 	index      int
 	expectKey  bool // object: waiting for key or '}'
 	expectCol  bool // object: waiting for ':'
@@ -142,21 +153,23 @@ type Parser struct {
 	safeRawLen    int // last byte offset where closing open containers yields valid JSON
 	pendingKeyPos int // start of current object key/comma in rawBuf so incomplete keys can be trimmed
 
-	// Reusable output slice & path builder
+	// Reusable output slice & path scratch buffer
 	events  []Event
-	pathBuf strings.Builder
+	pathBuf []byte
 }
 
 // New creates a new streaming partial JSON parser.
 func New(opts ...Option) *Parser {
 	p := &Parser{
-		maxDepth: defaultMaxDepth,
-		stack:    make([]frame, 0, 16),
-		strBuf:   make([]byte, 0, 256),
-		keyBuf:   make([]byte, 0, 64),
-		litBuf:   make([]byte, 0, 32),
-		rawBuf:   make([]byte, 0, 512),
-		events:   make([]Event, 0, 32),
+		maxDepth:      defaultMaxDepth,
+		stack:         make([]frame, 0, 16),
+		strBuf:        make([]byte, 0, 256),
+		keyBuf:        make([]byte, 0, 64),
+		litBuf:        make([]byte, 0, 32),
+		rawBuf:        make([]byte, 0, 512),
+		pendingKeyPos: -1,
+		events:        make([]Event, 0, 32),
+		pathBuf:       make([]byte, 0, 64),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -182,6 +195,7 @@ func (p *Parser) Reset() {
 	p.safeRawLen = 0
 	p.pendingKeyPos = -1
 	p.events = p.events[:0]
+	p.pathBuf = p.pathBuf[:0]
 }
 
 // Feed consumes the next chunk of bytes in O(len(chunk)) time and returns
@@ -189,18 +203,30 @@ func (p *Parser) Reset() {
 // Parser and overwritten on the next Feed call; copy it if you need to retain it.
 func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 	p.events = p.events[:0]
+	err := p.feed(chunk, nil, true)
+	return p.events, err
+}
+
+// FeedFunc consumes the next chunk of bytes in O(len(chunk)) time and invokes
+// fn for each newly emitted incremental event without allocating a return slice.
+// If fn is nil, the parser still advances state and updates CompleteJSON().
+func (p *Parser) FeedFunc(chunk []byte, fn func(Event)) error {
+	return p.feed(chunk, fn, false)
+}
+
+func (p *Parser) feed(chunk []byte, fn func(Event), collect bool) error {
 	if len(chunk) == 0 || p.state == stateDone {
-		return p.events, nil
+		return nil
 	}
 
 	i := 0
 	if !p.started {
 		for i < len(chunk) {
-			b := chunk[i]
-			if isWS(b) {
-				i++
-				continue
+			i += skipWSFast(chunk[i:])
+			if i >= len(chunk) {
+				break
 			}
+			b := chunk[i]
 			if p.stripFence && b != '{' && b != '[' {
 				i++
 				continue
@@ -209,41 +235,63 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 			break
 		}
 		if !p.started {
-			return p.events, nil
+			return nil
 		}
 	}
 
 	for i < len(chunk) {
-		b := chunk[i]
 		switch p.state {
 		case stateDone:
-			return p.events, nil
+			return nil
 
 		case stateValue:
-			if isWS(b) {
-				i++
-				continue
+			if ws := skipWSFast(chunk[i:]); ws > 0 {
+				i += ws
+				if i >= len(chunk) {
+					break
+				}
 			}
-			if err := p.stepValue(b); err != nil {
-				return p.events, err
+			if err := p.stepValue(chunk[i], fn, collect); err != nil {
+				return err
 			}
 			i++
 
 		case stateString:
+			if n := scanStringFast(chunk[i:]); n > 0 {
+				if p.utf8Len > 0 {
+					p.flushPendingUTF8()
+				}
+				if p.highSurr != 0 {
+					p.flushPendingSurrogate()
+				}
+				seg := chunk[i : i+n]
+				p.rawBuf = append(p.rawBuf, seg...)
+				if p.inKey {
+					p.keyBuf = append(p.keyBuf, seg...)
+				} else {
+					p.strBuf = append(p.strBuf, seg...)
+					p.safeRawLen = len(p.rawBuf)
+				}
+				i += n
+				if i >= len(chunk) {
+					break
+				}
+			}
+			b := chunk[i]
 			if b == '"' {
 				p.flushPendingUTF8()
 				p.flushPendingSurrogate()
 				p.rawBuf = append(p.rawBuf, '"')
 				if p.inKey {
 					top := &p.stack[len(p.stack)-1]
-					top.key = string(p.keyBuf)
+					p.setObjectKey(top)
 					top.expectKey = false
 					top.expectCol = true
 					p.keyBuf = p.keyBuf[:0]
 					p.inKey = false
 				} else {
-					p.flushStringDelta()
-					p.emit(EventStringEnd, "")
+					p.flushStringDelta(fn, collect)
+					p.emit(EventStringEnd, "", fn, collect)
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
 				}
@@ -286,6 +334,7 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 			}
 
 		case stateStringEsc:
+			b := chunk[i]
 			p.rawBuf = append(p.rawBuf, b)
 			switch b {
 			case '"', '\\', '/':
@@ -316,7 +365,7 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 				p.uniLen = 0
 				p.state = stateStringUni
 			default:
-				return p.events, ErrInvalidSyntax
+				return ErrInvalidSyntax
 			}
 			if !p.inKey && p.state == stateString {
 				p.safeRawLen = len(p.rawBuf)
@@ -324,8 +373,9 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 			i++
 
 		case stateStringUni:
+			b := chunk[i]
 			if !isHex(b) {
-				return p.events, ErrInvalidSyntax
+				return ErrInvalidSyntax
 			}
 			p.rawBuf = append(p.rawBuf, b)
 			p.uniHex[p.uniLen] = b
@@ -341,6 +391,7 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 			i++
 
 		case stateNumber:
+			b := chunk[i]
 			if isNumChar(b) {
 				p.litBuf = append(p.litBuf, b)
 				p.rawBuf = append(p.rawBuf, b)
@@ -350,9 +401,11 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 				i++
 			} else {
 				if !isCompleteNumber(p.litBuf) {
-					return p.events, ErrInvalidSyntax
+					return ErrInvalidSyntax
 				}
-				p.emit(EventNumber, string(p.litBuf))
+				if collect || fn != nil {
+					p.emit(EventNumber, string(p.litBuf), fn, collect)
+				}
 				p.litBuf = p.litBuf[:0]
 				p.finishValue()
 				if p.state != stateDone {
@@ -362,12 +415,13 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 			}
 
 		case stateLiteral:
+			b := chunk[i]
 			if b >= 'a' && b <= 'z' {
 				p.litBuf = append(p.litBuf, b)
 				p.rawBuf = append(p.rawBuf, b)
 				i++
 				if len(p.litBuf) == 4 && string(p.litBuf) == "true" {
-					p.emit(EventBool, "true")
+					p.emit(EventBool, "true", fn, collect)
 					p.litBuf = p.litBuf[:0]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -375,7 +429,7 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 						p.state = stateValue
 					}
 				} else if len(p.litBuf) == 4 && string(p.litBuf) == "null" {
-					p.emit(EventNull, "null")
+					p.emit(EventNull, "null", fn, collect)
 					p.litBuf = p.litBuf[:0]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -383,7 +437,7 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 						p.state = stateValue
 					}
 				} else if len(p.litBuf) == 5 && string(p.litBuf) == "false" {
-					p.emit(EventBool, "false")
+					p.emit(EventBool, "false", fn, collect)
 					p.litBuf = p.litBuf[:0]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -391,57 +445,69 @@ func (p *Parser) Feed(chunk []byte) ([]Event, error) {
 						p.state = stateValue
 					}
 				} else if !isValidLiteralPrefix(p.litBuf) {
-					return p.events, ErrInvalidSyntax
+					return ErrInvalidSyntax
 				}
 			} else {
-				return p.events, ErrInvalidSyntax
+				return ErrInvalidSyntax
 			}
 		}
 	}
 
 	// Flush any accumulated string value delta at end of chunk so UIs update immediately!
 	if p.state == stateString && !p.inKey && len(p.strBuf) > 0 {
-		p.flushStringDelta()
+		p.flushStringDelta(fn, collect)
 	}
 
-	return p.events, nil
+	return nil
+}
+
+// CompleteJSONAppend appends a valid JSON snapshot of all data parsed so far
+// to dst by trimming any incomplete trailing key/comma/literal and closing open
+// quotes, arrays, and objects, and returns the extended slice. If no JSON root
+// has started yet, dst is returned unchanged.
+func (p *Parser) CompleteJSONAppend(dst []byte) []byte {
+	if !p.started || p.safeRawLen == 0 {
+		return dst
+	}
+	base := p.rawBuf[:p.safeRawLen]
+	need := len(base) + len(p.stack) + 1
+	if cap(dst)-len(dst) < need {
+		grown := make([]byte, len(dst), len(dst)+need)
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = append(dst, base...)
+
+	// Determine whether we are currently inside an active string value that is included in `base`.
+	if (p.state == stateString || p.state == stateStringEsc || p.state == stateStringUni) && !p.inKey {
+		dst = append(dst, '"')
+	}
+
+	for i := len(p.stack) - 1; i >= 0; i-- {
+		if p.stack[i].kind == containerObject {
+			dst = append(dst, '}')
+		} else {
+			dst = append(dst, ']')
+		}
+	}
+	return dst
 }
 
 // CompleteJSON returns a valid JSON snapshot of all data parsed so far by
 // trimming any incomplete trailing key/comma/literal and closing open quotes,
 // arrays, and objects. Returns nil if no JSON root has started yet.
 func (p *Parser) CompleteJSON() []byte {
-	if !p.started || p.safeRawLen == 0 {
-		return nil
-	}
-	base := p.rawBuf[:p.safeRawLen]
-	// Copy base and close any open string / containers in reverse stack order.
-	out := make([]byte, len(base), len(base)+len(p.stack)+2)
-	copy(out, base)
-
-	// Determine whether we are currently inside an active string value that is included in `base`.
-	if (p.state == stateString || p.state == stateStringEsc || p.state == stateStringUni) && !p.inKey {
-		out = append(out, '"')
-	}
-
-	for i := len(p.stack) - 1; i >= 0; i-- {
-		if p.stack[i].kind == containerObject {
-			out = append(out, '}')
-		} else {
-			out = append(out, ']')
-		}
-	}
-	return out
+	return p.CompleteJSONAppend(nil)
 }
 
-func (p *Parser) stepValue(b byte) error {
+func (p *Parser) stepValue(b byte, fn func(Event), collect bool) error {
 	if len(p.stack) > 0 {
 		top := &p.stack[len(p.stack)-1]
 		if top.kind == containerObject {
 			if top.expectKey {
 				if b == '}' && !top.hasAnyItem {
 					p.rawBuf = append(p.rawBuf, '}')
-					p.emit(EventObjectEnd, "")
+					p.emit(EventObjectEnd, "", fn, collect)
 					p.stack = p.stack[:len(p.stack)-1]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -475,7 +541,7 @@ func (p *Parser) stepValue(b byte) error {
 				}
 				if b == '}' {
 					p.rawBuf = append(p.rawBuf, '}')
-					p.emit(EventObjectEnd, "")
+					p.emit(EventObjectEnd, "", fn, collect)
 					p.stack = p.stack[:len(p.stack)-1]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -487,7 +553,7 @@ func (p *Parser) stepValue(b byte) error {
 			// containerArray
 			if top.expectVal && !top.hasAnyItem && b == ']' {
 				p.rawBuf = append(p.rawBuf, ']')
-				p.emit(EventArrayEnd, "")
+				p.emit(EventArrayEnd, "", fn, collect)
 				p.stack = p.stack[:len(p.stack)-1]
 				p.finishValue()
 				p.safeRawLen = len(p.rawBuf)
@@ -498,12 +564,13 @@ func (p *Parser) stepValue(b byte) error {
 					top.afterVal = false
 					top.expectVal = true
 					top.index++
+					top.path = p.formatArrayPath(top.parentPath, top.index)
 					p.rawBuf = append(p.rawBuf, ',')
 					return nil
 				}
 				if b == ']' {
 					p.rawBuf = append(p.rawBuf, ']')
-					p.emit(EventArrayEnd, "")
+					p.emit(EventArrayEnd, "", fn, collect)
 					p.stack = p.stack[:len(p.stack)-1]
 					p.finishValue()
 					p.safeRawLen = len(p.rawBuf)
@@ -520,9 +587,15 @@ func (p *Parser) stepValue(b byte) error {
 		if len(p.stack) >= p.maxDepth {
 			return ErrMaxDepth
 		}
+		parentPath := p.currentPath()
 		p.rawBuf = append(p.rawBuf, '{')
-		p.emit(EventObjectStart, "")
-		p.stack = append(p.stack, frame{kind: containerObject, expectKey: true})
+		p.emit(EventObjectStart, "", fn, collect)
+		p.stack = append(p.stack, frame{
+			kind:       containerObject,
+			parentPath: parentPath,
+			path:       parentPath,
+			expectKey:  true,
+		})
 		p.safeRawLen = len(p.rawBuf)
 		return nil
 
@@ -530,9 +603,16 @@ func (p *Parser) stepValue(b byte) error {
 		if len(p.stack) >= p.maxDepth {
 			return ErrMaxDepth
 		}
+		parentPath := p.currentPath()
 		p.rawBuf = append(p.rawBuf, '[')
-		p.emit(EventArrayStart, "")
-		p.stack = append(p.stack, frame{kind: containerArray, expectVal: true, index: 0})
+		p.emit(EventArrayStart, "", fn, collect)
+		p.stack = append(p.stack, frame{
+			kind:       containerArray,
+			parentPath: parentPath,
+			path:       p.formatArrayPath(parentPath, 0),
+			expectVal:  true,
+			index:      0,
+		})
 		p.safeRawLen = len(p.rawBuf)
 		return nil
 
@@ -575,34 +655,53 @@ func (p *Parser) finishValue() {
 	top.hasAnyItem = true
 }
 
-func (p *Parser) emit(kind EventKind, val string) {
-	p.events = append(p.events, Event{
-		Kind:  kind,
-		Path:  p.currentPath(),
-		Value: val,
-	})
+func (p *Parser) emit(kind EventKind, val string, fn func(Event), collect bool) {
+	if collect {
+		p.events = append(p.events, Event{
+			Kind:  kind,
+			Path:  p.currentPath(),
+			Value: val,
+		})
+	} else if fn != nil {
+		fn(Event{
+			Kind:  kind,
+			Path:  p.currentPath(),
+			Value: val,
+		})
+	}
 }
 
 func (p *Parser) currentPath() string {
 	if len(p.stack) == 0 {
 		return ""
 	}
-	p.pathBuf.Reset()
-	for _, f := range p.stack {
-		if f.kind == containerObject {
-			if f.key != "" {
-				if p.pathBuf.Len() > 0 {
-					p.pathBuf.WriteByte('.')
-				}
-				p.pathBuf.WriteString(f.key)
-			}
-		} else {
-			p.pathBuf.WriteByte('[')
-			p.pathBuf.WriteString(strconv.Itoa(f.index))
-			p.pathBuf.WriteByte(']')
-		}
+	return p.stack[len(p.stack)-1].path
+}
+
+func (p *Parser) setObjectKey(top *frame) {
+	if len(p.keyBuf) == 0 {
+		top.path = top.parentPath
+		return
 	}
-	return p.pathBuf.String()
+	if top.parentPath == "" {
+		top.path = string(p.keyBuf)
+		return
+	}
+	p.pathBuf = append(p.pathBuf[:0], top.parentPath...)
+	p.pathBuf = append(p.pathBuf, '.')
+	p.pathBuf = append(p.pathBuf, p.keyBuf...)
+	top.path = string(p.pathBuf)
+}
+
+func (p *Parser) formatArrayPath(parent string, idx int) string {
+	if parent == "" && idx >= 0 && idx < len(smallRootArrayPaths) {
+		return smallRootArrayPaths[idx]
+	}
+	p.pathBuf = append(p.pathBuf[:0], parent...)
+	p.pathBuf = append(p.pathBuf, '[')
+	p.pathBuf = strconv.AppendInt(p.pathBuf, int64(idx), 10)
+	p.pathBuf = append(p.pathBuf, ']')
+	return string(p.pathBuf)
 }
 
 func (p *Parser) appendDecodedByte(b byte) {
@@ -681,16 +780,14 @@ func (p *Parser) flushPendingSurrogate() {
 	}
 }
 
-func (p *Parser) flushStringDelta() {
+func (p *Parser) flushStringDelta(fn func(Event), collect bool) {
 	if len(p.strBuf) == 0 {
 		return
 	}
-	p.emit(EventStringDelta, string(p.strBuf))
+	if collect || fn != nil {
+		p.emit(EventStringDelta, string(p.strBuf), fn, collect)
+	}
 	p.strBuf = p.strBuf[:0]
-}
-
-func isWS(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 func isHex(b byte) bool {
@@ -772,6 +869,27 @@ func isCompleteNumber(b []byte) bool {
 }
 
 func isValidLiteralPrefix(b []byte) bool {
-	s := string(b)
-	return strings.HasPrefix("true", s) || strings.HasPrefix("false", s) || strings.HasPrefix("null", s)
+	if len(b) == 0 {
+		return false
+	}
+	var lit string
+	switch b[0] {
+	case 't':
+		lit = "true"
+	case 'f':
+		lit = "false"
+	case 'n':
+		lit = "null"
+	default:
+		return false
+	}
+	if len(b) > len(lit) {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		if b[i] != lit[i] {
+			return false
+		}
+	}
+	return true
 }
