@@ -122,7 +122,7 @@ func TestChunkSizeInvariance(t *testing.T) {
 				const sentinel = "PREFIX:"
 
 				for off := 0; off < len(tc.input); off += cs {
-					end := min(off+cs, len(tc.input))
+					end := minInt(off+cs, len(tc.input))
 					chunk := tc.input[off:end]
 
 					evs, err := pFeed.Feed(chunk)
@@ -341,7 +341,7 @@ func TestSignedByteBoundaryStrings(t *testing.T) {
 					data := payload.Bytes()
 
 					for off := 0; off < len(data); off += cs {
-						end := min(off+cs, len(data))
+						end := minInt(off+cs, len(data))
 						chunk := data[off:end]
 
 						evs, err := pFeed.Feed(chunk)
@@ -427,7 +427,7 @@ func FuzzFeedFuncEquivalence(f *testing.F) {
 		var appendBuf []byte
 
 		for i := 0; i < len(data); i += int(step) {
-			end := min(i+int(step), len(data))
+			end := minInt(i+int(step), len(data))
 			chunk := data[i:end]
 
 			evs, errFeed := pFeed.Feed(chunk)

@@ -49,21 +49,7 @@ func TestErgonomicInterfaces(t *testing.T) {
 		t.Fatalf("unexpected 1-liner struct: %+v", oneLine)
 	}
 
-	// 3. Go 1.23 iter.Seq2 Stream
-	var nameBuf strings.Builder
-	for ev, err := range Stream(strings.NewReader(`{"name":"Streamed","count":9}`)) {
-		if err != nil {
-			t.Fatalf("Stream error: %v", err)
-		}
-		if ev.Kind == EventStringDelta && ev.Path == "name" {
-			nameBuf.WriteString(ev.Value)
-		}
-	}
-	if nameBuf.String() != "Streamed" {
-		t.Fatalf("Stream name mismatch: %q", nameBuf.String())
-	}
-
-	// 4. Scanner (.Next / .Event / .Err)
+	// 3. Scanner (.Next / .Event / .Err)
 	sc := NewScanner(strings.NewReader(`{"name":"Scanned","count":11}`))
 	var scanned strings.Builder
 	for sc.Next() {

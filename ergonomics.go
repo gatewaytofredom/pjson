@@ -3,8 +3,6 @@ package pjson
 import (
 	"encoding/json"
 	"io"
-	"iter"
-	"unsafe"
 )
 
 // Compile-time interface checks for standard Go streaming interfaces.
@@ -32,7 +30,7 @@ func (p *Parser) WriteString(s string) (int, error) {
 	if len(s) == 0 {
 		return 0, nil
 	}
-	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b := stringToBytes(s)
 	if err := p.FeedRaw(b, nil); err != nil {
 		return 0, err
 	}
@@ -45,7 +43,7 @@ func (p *Parser) FeedString(s string) ([]Event, error) {
 		p.events = p.events[:0]
 		return p.events, nil
 	}
-	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	b := stringToBytes(s)
 	return p.Feed(b)
 }
 
@@ -78,35 +76,6 @@ func Unmarshal(data []byte, v any, opts ...Option) error {
 		return nil
 	}
 	return json.Unmarshal(snap, v)
-}
-
-// Stream returns a Go 1.23 iterator yielding incremental Event deltas from r.
-func Stream(r io.Reader, opts ...Option) iter.Seq2[Event, error] {
-	return func(yield func(Event, error) bool) {
-		p := New(opts...)
-		buf := make([]byte, 4096)
-		for {
-			n, rerr := r.Read(buf)
-			if n > 0 {
-				evs, err := p.Feed(buf[:n])
-				for _, ev := range evs {
-					if !yield(ev, nil) {
-						return
-					}
-				}
-				if err != nil {
-					yield(Event{}, err)
-					return
-				}
-			}
-			if rerr != nil {
-				if rerr != io.EOF {
-					yield(Event{}, rerr)
-				}
-				return
-			}
-		}
-	}
 }
 
 // Scanner provides a bufio.Scanner / openai-go style iterator over an io.Reader.

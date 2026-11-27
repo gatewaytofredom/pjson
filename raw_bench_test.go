@@ -49,7 +49,7 @@ func TestFeedRawZeroAlloc(t *testing.T) {
 	}
 	p.Reset()
 	for off := 0; off < len(payload); off += 4 {
-		end := min(off+4, len(payload))
+		end := minInt(off+4, len(payload))
 		if err := p.FeedRaw(payload[off:end], onEvent); err != nil {
 			t.Fatalf("warmup 4B FeedRaw error at %d: %v", off, err)
 		}
@@ -60,7 +60,7 @@ func TestFeedRawZeroAlloc(t *testing.T) {
 			allocs := testing.AllocsPerRun(100, func() {
 				p.Reset()
 				for off := 0; off < len(payload); off += tc.chunkSize {
-					end := min(off+tc.chunkSize, len(payload))
+					end := minInt(off+tc.chunkSize, len(payload))
 					if err := p.FeedRaw(payload[off:end], onEvent); err != nil {
 						t.Fatalf("chunkSize=%s off=%d: FeedRaw error: %v", tc.name, off, err)
 					}
@@ -124,7 +124,7 @@ func TestFeedRawEquivalence(t *testing.T) {
 				var rawNoSnapEvents []Event
 
 				for off := 0; off < len(tc.data); off += cs {
-					end := min(off+cs, len(tc.data))
+					end := minInt(off+cs, len(tc.data))
 					chunk := tc.data[off:end]
 
 					evs, err := pFeed.Feed(chunk)
@@ -234,7 +234,7 @@ func TestTrailingCommas(t *testing.T) {
 				var gotEvs []Event
 
 				for off := 0; off < len(tc.input); off += cs {
-					end := min(off+cs, len(tc.input))
+					end := minInt(off+cs, len(tc.input))
 					evs, err := p.Feed([]byte(tc.input[off:end]))
 					if err != nil {
 						t.Fatalf("cs=%d off=%d: unexpected error with WithTrailingCommas: %v", cs, off, err)
@@ -260,7 +260,7 @@ func TestTrailingCommas(t *testing.T) {
 				pRaw := New(WithTrailingCommas())
 				var rawEvs []Event
 				for off := 0; off < len(tc.input); off += cs {
-					end := min(off+cs, len(tc.input))
+					end := minInt(off+cs, len(tc.input))
 					if err := pRaw.FeedRaw([]byte(tc.input[off:end]), func(ev RawEvent) {
 						rawEvs = append(rawEvs, Event{
 							Kind:  ev.Kind,
@@ -284,7 +284,7 @@ func TestTrailingCommas(t *testing.T) {
 				p := New()
 				var feedErr error
 				for off := 0; off < len(tc.input); off += cs {
-					end := min(off+cs, len(tc.input))
+					end := minInt(off+cs, len(tc.input))
 					if _, err := p.Feed([]byte(tc.input[off:end])); err != nil {
 						feedErr = err
 						break
@@ -297,7 +297,7 @@ func TestTrailingCommas(t *testing.T) {
 				pRaw := New()
 				var rawErr error
 				for off := 0; off < len(tc.input); off += cs {
-					end := min(off+cs, len(tc.input))
+					end := minInt(off+cs, len(tc.input))
 					if err := pRaw.FeedRaw([]byte(tc.input[off:end]), func(RawEvent) {}); err != nil {
 						rawErr = err
 						break
@@ -336,7 +336,7 @@ func BenchmarkStreamFeedRaw(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				p.Reset()
 				for off := 0; off < len(payload); off += tc.chunkSize {
-					end := min(off+tc.chunkSize, len(payload))
+					end := minInt(off+tc.chunkSize, len(payload))
 					if err := p.FeedRaw(payload[off:end], onEvent); err != nil {
 						b.Fatal(err)
 					}

@@ -9,10 +9,13 @@ Instead of re-parsing accumulated bytes from offset 0 on every incoming chunk
 
   - Container stack ([]frame) tracks nested objects/arrays and rewinds a live
     byte-slice path buffer (e.g. "items[0].summary") with zero heap allocations.
-  - On amd64, plain ASCII string runs and whitespace are scanned with Plan 9
-    assembly using AVX2 (32 bytes/iter, gated at init by CPUID + XGETBV) or
-    SSE2 (16 bytes/iter), falling back to 8-byte SWAR on short tails and
-    non-amd64 architectures (arm64, riscv64, wasm).
+  - On amd64 (unless built with -tags purego), plain ASCII string runs and
+    whitespace are scanned with Plan 9 assembly using AVX2 (32 bytes/iter,
+    gated at init by CPUID + XGETBV) or SSE2 (16 bytes/iter), falling back to
+    8-byte SWAR on short tails and non-amd64 architectures (arm64, riscv64,
+    wasm).
+  - Supports Go 1.18+ (Stream requires Go 1.23+; Scanner and all core APIs
+    work on Go 1.18+).
   - Optional snapshot tracking (enabled by default; disable via
     WithDisableSnapshot) records the last safe byte offset so CompleteJSON and
     CompleteJSONAppend produce valid healed JSON in O(depth) time.

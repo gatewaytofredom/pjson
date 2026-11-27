@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func TestByteByByteStreamingAndCompleteJSON(t *testing.T) {
 	input := `{"title":"Hello \uD83D\uDE00 world","count":42,"ratio":-3.14e-2,"ok":true,"empty":null,"items":[{"name":"café","tags":["a","b"]}]}`
 
@@ -79,7 +86,7 @@ func TestMarkdownFenceStripping(t *testing.T) {
 	p := New(WithMarkdownFence())
 	var status strings.Builder
 	for i := 0; i < len(raw); i += 3 {
-		end := min(i+3, len(raw))
+		end := minInt(i+3, len(raw))
 		evs, err := p.Feed([]byte(raw[i:end]))
 		if err != nil {
 			t.Fatalf("unexpected error at %d: %v", i, err)
@@ -137,7 +144,7 @@ func FuzzFeedAndComplete(f *testing.F) {
 		}
 		p := New()
 		for i := 0; i < len(data); i += int(step) {
-			end := min(i+int(step), len(data))
+			end := minInt(i+int(step), len(data))
 			_, err := p.Feed(data[i:end])
 			if err != nil {
 				return
@@ -172,7 +179,7 @@ func BenchmarkFeed4ByteChunks_ON(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		p.Reset()
 		for off := 0; off < len(payload); off += 4 {
-			end := min(off+4, len(payload))
+			end := minInt(off+4, len(payload))
 			if _, err := p.Feed(payload[off:end]); err != nil {
 				b.Fatal(err)
 			}

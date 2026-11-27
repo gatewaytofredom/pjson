@@ -6,9 +6,13 @@ Standard `encoding/json` rejects incomplete payloads until the closing `}` arriv
 
 ## Install
 
+Requires Go 1.18+ (`Stream` requires Go 1.23+; `Scanner` and all other APIs work on Go 1.18+).
+
 ```bash
 go get github.com/gatewaytofredom/pjson
 ```
+
+Use `-tags purego` to disable amd64 assembly and force the pure-Go SWAR scanner (e.g. for restricted sandboxes or auditability).
 
 ## Quick Start
 
@@ -74,6 +78,7 @@ for chunk := range sseStream {
 
 ```bash
 go test -race -v ./...
+go test -tags purego ./...
 go test -bench . -benchmem ./...
 go test -bench=BenchmarkStreamFeedRaw -benchmem ./...
 go test -fuzz=FuzzFeedFuncEquivalence -fuzztime=15s ./...

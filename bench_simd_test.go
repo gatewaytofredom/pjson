@@ -116,7 +116,7 @@ func BenchmarkStreamFeed(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				p.Reset()
 				for off := 0; off < len(payload); off += tc.chunkSize {
-					end := min(off+tc.chunkSize, len(payload))
+					end := minInt(off+tc.chunkSize, len(payload))
 					evs, err := p.Feed(payload[off:end])
 					if err != nil {
 						b.Fatal(err)
@@ -144,7 +144,7 @@ func BenchmarkStreamFeedFunc(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				p.Reset()
 				for off := 0; off < len(payload); off += tc.chunkSize {
-					end := min(off+tc.chunkSize, len(payload))
+					end := minInt(off+tc.chunkSize, len(payload))
 					if err := p.FeedFunc(payload[off:end], onEvent); err != nil {
 						b.Fatal(err)
 					}

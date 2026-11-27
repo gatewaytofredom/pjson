@@ -41,18 +41,3 @@ func ExampleParser_Unmarshal() {
 	fmt.Printf("%s: %v\n", partial.Title, partial.Items)
 	// Output: Plan: [step 1 step 2]
 }
-
-func ExampleStream() {
-	r := strings.NewReader(`{"ok":true,"n":42}`)
-	for ev, err := range pjson.Stream(r) {
-		if err != nil {
-			panic(err)
-		}
-		if ev.Kind == pjson.EventBool || ev.Kind == pjson.EventNumber {
-			fmt.Printf("%s=%s\n", ev.Path, ev.Value)
-		}
-	}
-	// Output:
-	// ok=true
-	// n=42
-}
