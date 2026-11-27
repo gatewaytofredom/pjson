@@ -9,11 +9,11 @@ Instead of re-parsing accumulated bytes from offset 0 on every incoming chunk
 
   - Container stack ([]frame) tracks nested objects/arrays and rewinds a live
     byte-slice path buffer (e.g. "items[0].summary") with zero heap allocations.
-  - On amd64 (unless built with -tags purego), plain ASCII string runs and
-    whitespace are scanned with Plan 9 assembly using AVX2 (32 bytes/iter,
-    gated at init by CPUID + XGETBV) or SSE2 (16 bytes/iter), falling back to
-    8-byte SWAR on short tails and non-amd64 architectures (arm64, riscv64,
-    wasm).
+  - On amd64 and arm64 (unless built with -tags purego), plain ASCII string
+    runs and whitespace are scanned with Plan 9 SIMD assembly: AVX2 (32B/iter,
+    gated at init by CPUID + XGETBV) or SSE2 (16B/iter) on amd64, and NEON
+    (32B/iter with VTBL whitespace lookup) on arm64, falling back to 8-byte
+    SWAR on short tails and other architectures (riscv64, wasm, etc.).
   - Supports Go 1.18+ (Stream requires Go 1.23+; Scanner and all core APIs
     work on Go 1.18+).
   - Optional snapshot tracking (enabled by default; disable via
