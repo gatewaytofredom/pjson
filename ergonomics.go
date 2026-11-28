@@ -17,24 +17,21 @@ func (p *Parser) Done() bool {
 }
 
 // Write implements io.Writer, allowing Parser to be used directly with
-// io.Copy, io.TeeReader, and io.MultiWriter.
+// io.Copy, io.TeeReader, and io.MultiWriter. If an error occurs midway through
+// chunk, Write returns the number of bytes consumed before the error alongside
+// the error, satisfying the io.Writer contract.
 func (p *Parser) Write(chunk []byte) (int, error) {
-	if err := p.FeedRaw(chunk, nil); err != nil {
-		return 0, err
-	}
-	return len(chunk), nil
+	return p.feedRaw(chunk, nil)
 }
 
 // WriteString implements io.StringWriter without copying s to a []byte.
+// If an error occurs midway through s, WriteString returns the number of bytes
+// consumed before the error alongside the error.
 func (p *Parser) WriteString(s string) (int, error) {
 	if len(s) == 0 {
 		return 0, nil
 	}
-	b := stringToBytes(s)
-	if err := p.FeedRaw(b, nil); err != nil {
-		return 0, err
-	}
-	return len(s), nil
+	return p.feedRaw(stringToBytes(s), nil)
 }
 
 // FeedString is a zero-copy string convenience wrapper around Feed.

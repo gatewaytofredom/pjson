@@ -260,8 +260,13 @@ func (p *Parser) FeedFunc(chunk []byte, fn func(Event)) error {
 // Path and Value on each RawEvent are only valid during the callback invocation.
 // If fn is nil, the parser still advances state and updates CompleteJSON().
 func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
+	_, err := p.feedRaw(chunk, fn)
+	return err
+}
+
+func (p *Parser) feedRaw(chunk []byte, fn func(RawEvent)) (int, error) {
 	if len(chunk) == 0 || p.state == stateDone {
-		return nil
+		return len(chunk), nil
 	}
 
 	i := 0
@@ -269,14 +274,14 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 		var ok bool
 		i, ok = p.skipStart(chunk)
 		if !ok {
-			return nil
+			return len(chunk), nil
 		}
 	}
 
 	for i < len(chunk) {
 		switch p.state {
 		case stateDone:
-			return nil
+			return len(chunk), nil
 
 		case stateValue:
 		valueLoop:
@@ -302,7 +307,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						b = chunk[i]
 					}
 					if b <= ' ' {
-						return ErrInvalidSyntax
+						return i, ErrInvalidSyntax
 					}
 				}
 
@@ -312,7 +317,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						if top.expectKey {
 							if b == '}' {
 								if err := p.prepareCloseObject(top); err != nil {
-									return err
+									return i, err
 								}
 								if fn != nil {
 									fn(RawEvent{Kind: EventObjectEnd, Path: p.pathBuf})
@@ -320,12 +325,12 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 								p.popFrame('}')
 								i++
 								if p.state != stateValue {
-									return nil
+									return len(chunk), nil
 								}
 								continue
 							}
 							if b != '"' {
-								return ErrInvalidSyntax
+								return i, ErrInvalidSyntax
 							}
 							if n := scanStringShortOrFast(chunk[i+1:]); i+1+n < len(chunk) && chunk[i+1+n] == '"' {
 								p.setObjectKeyBytes(top, chunk[i+1:i+1+n])
@@ -356,7 +361,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						}
 						if top.expectCol {
 							if b != ':' {
-								return ErrInvalidSyntax
+								return i, ErrInvalidSyntax
 							}
 							top.expectCol = false
 							top.expectVal = true
@@ -384,18 +389,18 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 								p.popFrame('}')
 								i++
 								if p.state != stateValue {
-									return nil
+									return len(chunk), nil
 								}
 								continue
 							}
-							return ErrInvalidSyntax
+							return i, ErrInvalidSyntax
 						}
 					} else {
 						// containerArray
 						if top.expectVal {
 							if b == ']' {
 								if err := p.prepareCloseArray(top); err != nil {
-									return err
+									return i, err
 								}
 								if fn != nil {
 									fn(RawEvent{Kind: EventArrayEnd, Path: p.pathBuf})
@@ -403,7 +408,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 								p.popFrame(']')
 								i++
 								if p.state != stateValue {
-									return nil
+									return len(chunk), nil
 								}
 								continue
 							}
@@ -426,11 +431,11 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 								p.popFrame(']')
 								i++
 								if p.state != stateValue {
-									return nil
+									return len(chunk), nil
 								}
 								continue
 							}
-							return ErrInvalidSyntax
+							return i, ErrInvalidSyntax
 						}
 					}
 				}
@@ -452,7 +457,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						p.finishValue()
 						i += n + 2
 						if p.state != stateValue {
-							return nil
+							return len(chunk), nil
 						}
 						continue
 					}
@@ -468,7 +473,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 
 				case '{':
 					if len(p.stack) >= p.maxDepth {
-						return ErrMaxDepth
+						return i, ErrMaxDepth
 					}
 					if fn != nil {
 						fn(RawEvent{Kind: EventObjectStart, Path: p.pathBuf})
@@ -479,7 +484,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 
 				case '[':
 					if len(p.stack) >= p.maxDepth {
-						return ErrMaxDepth
+						return i, ErrMaxDepth
 					}
 					if fn != nil {
 						fn(RawEvent{Kind: EventArrayStart, Path: p.pathBuf})
@@ -500,7 +505,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						p.finishValue()
 						i += 4
 						if p.state != stateValue {
-							return nil
+							return len(chunk), nil
 						}
 						continue
 					}
@@ -524,7 +529,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						p.finishValue()
 						i += 5
 						if p.state != stateValue {
-							return nil
+							return len(chunk), nil
 						}
 						continue
 					}
@@ -548,7 +553,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						p.finishValue()
 						i += 4
 						if p.state != stateValue {
-							return nil
+							return len(chunk), nil
 						}
 						continue
 					}
@@ -570,7 +575,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						if j < len(chunk) {
 							num := chunk[start:j]
 							if !isCompleteNumber(num) {
-								return ErrInvalidSyntax
+								return i, ErrInvalidSyntax
 							}
 							if p.snapshotEnabled {
 								p.rawBuf = append(p.rawBuf, num...)
@@ -582,7 +587,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 							p.finishValue()
 							i = j
 							if p.state != stateValue {
-								return nil
+								return len(chunk), nil
 							}
 							continue
 						}
@@ -596,7 +601,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						i = j
 						break valueLoop
 					}
-					return ErrInvalidSyntax
+					return i, ErrInvalidSyntax
 				}
 			}
 
@@ -740,13 +745,13 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 
 		case stateStringEsc:
 			if err := p.stepStringEsc(chunk[i]); err != nil {
-				return err
+				return i, err
 			}
 			i++
 
 		case stateStringUni:
 			if err := p.stepStringUni(chunk[i]); err != nil {
-				return err
+				return i, err
 			}
 			i++
 
@@ -764,7 +769,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 			}
 			if j < len(chunk) {
 				if !isCompleteNumber(p.litBuf) {
-					return ErrInvalidSyntax
+					return j, ErrInvalidSyntax
 				}
 				if p.snapshotEnabled {
 					p.safeRawLen = len(p.rawBuf)
@@ -830,10 +835,10 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 						p.state = stateValue
 					}
 				} else if !isValidLiteralPrefix(p.litBuf) {
-					return ErrInvalidSyntax
+					return i, ErrInvalidSyntax
 				}
 			} else {
-				return ErrInvalidSyntax
+				return i, ErrInvalidSyntax
 			}
 		}
 	}
@@ -842,7 +847,7 @@ func (p *Parser) FeedRaw(chunk []byte, fn func(RawEvent)) error {
 		p.flushStringDeltaRaw(fn)
 	}
 
-	return nil
+	return len(chunk), nil
 }
 
 func (p *Parser) feedEvents(chunk []byte, fn func(Event), collect bool) error {

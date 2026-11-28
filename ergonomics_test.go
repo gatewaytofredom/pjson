@@ -65,3 +65,80 @@ func TestErgonomicInterfaces(t *testing.T) {
 		t.Fatalf("Scanner name mismatch: %q", scanned.String())
 	}
 }
+
+func TestWritePartialConsumedOnError(t *testing.T) {
+	cases := []struct {
+		name    string
+		input   string
+		opts    []Option
+		wantN   int
+		wantErr error
+	}{
+		{
+			name:    "invalid syntax mid-object",
+			input:   `{"a":1, bad}`,
+			wantN:   8, // `{"a":1, ` consumed before 'b'
+			wantErr: ErrInvalidSyntax,
+		},
+		{
+			name:    "invalid number single-chunk",
+			input:   `{"n":1.e}`,
+			wantN:   5, // `{"n":` consumed before invalid fast-path number `1.e`
+			wantErr: ErrInvalidSyntax,
+		},
+		{
+			name:    "invalid literal prefix",
+			input:   `{"b":trux}`,
+			wantN:   9, // `{"b":trux` consumed when 'x' breaks "true"
+			wantErr: ErrInvalidSyntax,
+		},
+		{
+			name:    "invalid escape mid-string",
+			input:   `{"s":"ok\q"}`,
+			wantN:   9, // `{"s":"ok\` consumed before 'q'
+			wantErr: ErrInvalidSyntax,
+		},
+		{
+			name:    "max depth exceeded mid-chunk",
+			input:   `[[[1]]]`,
+			opts:    []Option{WithMaxDepth(2)},
+			wantN:   2, // `[[` consumed before 3rd '['
+			wantErr: ErrMaxDepth,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/Write", func(t *testing.T) {
+			p := New(tc.opts...)
+			n, err := p.Write([]byte(tc.input))
+			if err != tc.wantErr {
+				t.Fatalf("Write(%q) err = %v, want %v", tc.input, err, tc.wantErr)
+			}
+			if n != tc.wantN {
+				t.Fatalf("Write(%q) n = %d, want %d", tc.input, n, tc.wantN)
+			}
+		})
+		t.Run(tc.name+"/WriteString", func(t *testing.T) {
+			p := New(tc.opts...)
+			n, err := p.WriteString(tc.input)
+			if err != tc.wantErr {
+				t.Fatalf("WriteString(%q) err = %v, want %v", tc.input, err, tc.wantErr)
+			}
+			if n != tc.wantN {
+				t.Fatalf("WriteString(%q) n = %d, want %d", tc.input, n, tc.wantN)
+			}
+		})
+	}
+
+	// Trailing bytes after complete root must still return (len(chunk), nil)
+	// so io.Copy does not fail with io.ErrShortWrite.
+	p := New()
+	input := `{"ok":true} trailing text`
+	n, err := io.Copy(p, strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("io.Copy unexpected err: %v", err)
+	}
+	if int(n) != len(input) {
+		t.Fatalf("io.Copy wrote %d bytes, want %d", n, len(input))
+	}
+}
