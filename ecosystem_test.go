@@ -1,7 +1,6 @@
 package pjson_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -177,7 +176,7 @@ func TestEcosystemCharmFantasy(t *testing.T) {
 				if !json.Valid(buf) {
 					t.Fatalf("invalid snapshot %q after %q", string(buf), ch)
 				}
-				saved = append(saved, bytes.Clone(buf))
+				saved = append(saved, append([]byte(nil), buf...))
 			}
 		}
 		if len(saved) == 0 || !p.Done() {
