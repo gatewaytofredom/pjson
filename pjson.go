@@ -835,7 +835,11 @@ func (p *Parser) feedRaw(chunk []byte, fn func(RawEvent)) (int, error) {
 						p.state = stateValue
 					}
 				} else if !isValidLiteralPrefix(p.litBuf) {
-					return i, ErrInvalidSyntax
+					p.litBuf = p.litBuf[:len(p.litBuf)-1]
+					if p.snapshotEnabled {
+						p.rawBuf = p.rawBuf[:len(p.rawBuf)-1]
+					}
+					return i - 1, ErrInvalidSyntax
 				}
 			} else {
 				return i, ErrInvalidSyntax
@@ -1490,9 +1494,6 @@ func (p *Parser) handleStringControlByte(b byte) {
 }
 
 func (p *Parser) stepStringEsc(b byte) error {
-	if p.snapshotEnabled {
-		p.rawBuf = append(p.rawBuf, b)
-	}
 	switch b {
 	case '"', '\\', '/':
 		p.flushPendingSurrogate()
@@ -1524,8 +1525,11 @@ func (p *Parser) stepStringEsc(b byte) error {
 	default:
 		return ErrInvalidSyntax
 	}
-	if !p.inKey && p.state == stateString && p.snapshotEnabled {
-		p.safeRawLen = len(p.rawBuf)
+	if p.snapshotEnabled {
+		p.rawBuf = append(p.rawBuf, b)
+		if !p.inKey && p.state == stateString {
+			p.safeRawLen = len(p.rawBuf)
+		}
 	}
 	return nil
 }

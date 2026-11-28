@@ -89,7 +89,7 @@ func TestWritePartialConsumedOnError(t *testing.T) {
 		{
 			name:    "invalid literal prefix",
 			input:   `{"b":trux}`,
-			wantN:   9, // `{"b":trux` consumed when 'x' breaks "true"
+			wantN:   8, // `{"b":tru` consumed before invalid byte 'x'
 			wantErr: ErrInvalidSyntax,
 		},
 		{
