@@ -125,6 +125,16 @@ func WithTrailingCommas() Option {
 	}
 }
 
+// WithCompleteLiterals enables completing truncated JSON literals ("t" -> "true",
+// "fals" -> "false", "nul" -> "null") in CompleteJSON / CompleteJSONAppend,
+// matching Vercel AI SDK's fixJson semantics. By default, incomplete literals
+// are trimmed until completed.
+func WithCompleteLiterals() Option {
+	return func(p *Parser) {
+		p.completeLiterals = true
+	}
+}
+
 type containerKind uint8
 
 const (
@@ -157,10 +167,11 @@ const (
 
 // Parser is a resumable O(N) byte-level streaming partial JSON parser.
 type Parser struct {
-	maxDepth        int
-	stripFence      bool
-	snapshotEnabled bool
-	trailingCommas  bool
+	maxDepth         int
+	stripFence       bool
+	snapshotEnabled  bool
+	trailingCommas   bool
+	completeLiterals bool
 
 	started bool
 	state   lexState
@@ -1097,17 +1108,38 @@ func (p *Parser) feedEvents(chunk []byte, fn func(Event), collect bool) error {
 // quotes, arrays, and objects, and returns the extended slice. If no JSON root
 // has started yet, or snapshot buffering was disabled, dst is returned unchanged.
 func (p *Parser) CompleteJSONAppend(dst []byte) []byte {
-	if !p.started || p.safeRawLen == 0 {
+	if !p.started || !p.snapshotEnabled {
 		return dst
 	}
-	base := p.rawBuf[:p.safeRawLen]
-	need := len(base) + len(p.stack) + 1
+	var base []byte
+	var litSuffix string
+	if p.completeLiterals && p.state == stateLiteral && len(p.litBuf) > 0 {
+		base = p.rawBuf
+		switch p.litBuf[0] {
+		case 't':
+			litSuffix = "true"[len(p.litBuf):]
+		case 'f':
+			litSuffix = "false"[len(p.litBuf):]
+		case 'n':
+			litSuffix = "null"[len(p.litBuf):]
+		}
+	} else {
+		if p.safeRawLen == 0 {
+			return dst
+		}
+		base = p.rawBuf[:p.safeRawLen]
+	}
+
+	need := len(base) + len(litSuffix) + len(p.stack) + 1
 	if cap(dst)-len(dst) < need {
 		grown := make([]byte, len(dst), len(dst)+need)
 		copy(grown, dst)
 		dst = grown
 	}
 	dst = append(dst, base...)
+	if len(litSuffix) > 0 {
+		dst = append(dst, litSuffix...)
+	}
 
 	// Determine whether we are currently inside an active string value that is included in `base`.
 	if (p.state == stateString || p.state == stateStringEsc || p.state == stateStringUni) && !p.inKey {
