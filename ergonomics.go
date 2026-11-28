@@ -56,7 +56,7 @@ func (p *Parser) Unmarshal(v any) error {
 
 // Complete parses partial JSON bytes and returns valid, healed JSON.
 func Complete(data []byte, opts ...Option) ([]byte, error) {
-	p := New(opts...)
+	p := newParser(len(data)+16, opts)
 	if err := p.FeedRaw(data, nil); err != nil {
 		return nil, err
 	}

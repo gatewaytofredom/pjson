@@ -135,6 +135,17 @@ func WithCompleteLiterals() Option {
 	}
 }
 
+// WithInitialCapacity sets the initial byte capacity of the internal snapshot
+// buffer when snapshot mode is enabled, avoiding repeated slice growth for
+// known-size inputs.
+func WithInitialCapacity(n int) Option {
+	return func(p *Parser) {
+		if n > 0 {
+			p.initialCap = n
+		}
+	}
+}
+
 type containerKind uint8
 
 const (
@@ -168,10 +179,12 @@ const (
 // Parser is a resumable O(N) byte-level streaming partial JSON parser.
 type Parser struct {
 	maxDepth         int
+	initialCap       int
 	stripFence       bool
 	snapshotEnabled  bool
 	trailingCommas   bool
 	completeLiterals bool
+	skipStrBuf       bool
 
 	started bool
 	state   lexState
@@ -204,11 +217,14 @@ type Parser struct {
 
 // New creates a new streaming partial JSON parser.
 func New(opts ...Option) *Parser {
+	return newParser(512, opts)
+}
+
+func newParser(defaultRawCap int, opts []Option) *Parser {
 	p := &Parser{
 		maxDepth:        defaultMaxDepth,
 		snapshotEnabled: true,
 		stack:           make([]frame, 0, 16),
-		strBuf:          make([]byte, 0, 256),
 		keyBuf:          make([]byte, 0, 64),
 		litBuf:          make([]byte, 0, 32),
 		pendingKeyPos:   -1,
@@ -220,7 +236,14 @@ func New(opts ...Option) *Parser {
 		}
 	}
 	if p.snapshotEnabled {
-		p.rawBuf = make([]byte, 0, 512)
+		rawCap := defaultRawCap
+		if p.initialCap > rawCap {
+			rawCap = p.initialCap
+		}
+		if rawCap < 512 {
+			rawCap = 512
+		}
+		p.rawBuf = make([]byte, 0, rawCap)
 	}
 	return p
 }
@@ -280,6 +303,7 @@ func (p *Parser) feedRaw(chunk []byte, fn func(RawEvent)) (int, error) {
 		return len(chunk), nil
 	}
 
+	p.skipStrBuf = (fn == nil)
 	i := 0
 	if !p.started {
 		var ok bool
@@ -645,7 +669,7 @@ func (p *Parser) feedRaw(chunk []byte, fn func(RawEvent)) (int, error) {
 							p.rawBuf = append(p.rawBuf, seg...)
 						}
 					} else {
-						if len(p.strBuf) == 0 && p.utf8Len == 0 && p.highSurr == 0 {
+						if (fn == nil || len(p.strBuf) == 0) && p.utf8Len == 0 && p.highSurr == 0 {
 							if p.snapshotEnabled {
 								p.rawBuf = append(p.rawBuf, seg...)
 								p.safeRawLen = len(p.rawBuf)
@@ -680,7 +704,9 @@ func (p *Parser) feedRaw(chunk []byte, fn func(RawEvent)) (int, error) {
 						if p.highSurr != 0 {
 							p.flushPendingSurrogate()
 						}
-						p.strBuf = append(p.strBuf, seg...)
+						if fn != nil {
+							p.strBuf = append(p.strBuf, seg...)
+						}
 						if p.snapshotEnabled {
 							p.rawBuf = append(p.rawBuf, seg...)
 							p.safeRawLen = len(p.rawBuf)
@@ -869,6 +895,7 @@ func (p *Parser) feedEvents(chunk []byte, fn func(Event), collect bool) error {
 	if len(chunk) == 0 || p.state == stateDone {
 		return nil
 	}
+	p.skipStrBuf = (!collect && fn == nil)
 
 	i := 0
 	if !p.started {
@@ -1644,12 +1671,15 @@ func validNumberPrefixLen(b []byte) int {
 func (p *Parser) appendDecodedByte(b byte) {
 	if p.inKey {
 		p.keyBuf = append(p.keyBuf, b)
-	} else {
+	} else if !p.skipStrBuf {
 		p.strBuf = append(p.strBuf, b)
 	}
 }
 
 func (p *Parser) appendDecodedRune(r rune) {
+	if !p.inKey && p.skipStrBuf {
+		return
+	}
 	var tmp [4]byte
 	n := utf8.EncodeRune(tmp[:], r)
 	if p.inKey {
